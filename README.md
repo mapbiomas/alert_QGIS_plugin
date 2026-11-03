@@ -8,13 +8,13 @@ Supported countries: **Brazil, Bolivia, Colombia, Peru and Indonesia**. Interfac
 
 ## Features
 
-- **Area of interest:** whole country, one or more biomes, a polygon layer already loaded in QGIS, a single coordinate, an alert code or — Brazil only — a rural property (CAR) code.
+- **Area of interest:** whole country, one or more biomes, a polygon layer already loaded in QGIS, a single coordinate, an alert code or — Brazil and Colombia only — a rural property code (CAR in Brazil, Catastro Rural in Colombia).
 - **Period:** detection date or publication date, up to one year per search, with quick ranges (last 30 days, 90 days, this year).
 - **Filters:** minimum area, detection sources (any / all together / exact combination) and territorial or environmental crossings (with or without a crossing).
 - **Search summary:** total alerts, deforested area, daily average, largest and smallest alerts, highest speed, municipality with the largest area, overlaps and analyzed period.
 - **Statistical analysis and charts:** bar, pie and line charts by source, biome, region, municipality, date or crossing type, using count, sum or average; enlarged chart window.
-- **Alert details:** metadata, crossings, crossed rural properties (Brazil), before/after satellite images and a link to the full report on the platform.
-- **Exports:** attribute table (CSV, XLSX), whole layer (GeoPackage, Shapefile), chart (PNG), chart alerts (CSV, GeoPackage, Shapefile) and summary (XLSX).
+- **Alert details:** metadata, crossings, crossed rural properties (Brazil and Colombia), before/after satellite images and a link to the full report on the platform.
+- **Exports:** attribute table (CSV, XLSX), whole layer (GeoPackage, Shapefile), chart (PNG), chart alerts (CSV, GeoPackage, Shapefile) and summary (XLSX). Every data export comes with a **data dictionary** (a sheet in XLSX, a `_dicionario_dados.csv` file for CSV, GeoPackage and Shapefile) that explains each column for the selected country.
 
 | Summary | Analysis | Alert details |
 |---|---|---|
@@ -65,8 +65,10 @@ Step-by-step guides with screenshots, one per country, in the language used by e
 
 ## Country-specific notes
 
-- The rural property (CAR) search is available for Brazil only.
+- The rural property search is available for Brazil (CAR code) and Colombia (Catastro Rural, 30-digit national property number) only.
 - Biome lists, detection sources and crossing types are loaded from each country's platform after sign-in, so they differ between countries.
+- The quick area filter is **Biome** for Brazil, Bolivia and Colombia, **Ecozone** for Peru and **Province** for Indonesia.
+- In Peru, the second administrative level is the Province; in the other countries it is the Municipality.
 - Crossings with embargoes, authorizations and enforcement actions are not shown in the plugin; they are available in the alert report on the platform.
 
 ## Repository layout
