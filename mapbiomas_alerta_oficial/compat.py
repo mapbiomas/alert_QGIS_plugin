@@ -9,7 +9,7 @@ resolved once here, so the rest of the plugin uses plain constants.
 """
 
 from qgis.PyQt.QtCore import QMetaType
-from qgis.core import Qgis, QgsVectorFileWriter, QgsWkbTypes
+from qgis.core import Qgis, QgsVectorFileWriter
 from qgis.gui import QgsMapToolIdentify
 
 try:  # Absent in PyQt6.
@@ -53,8 +53,8 @@ if (
     and getattr(_geometry_type, "Polygon", None) is not None
 ):
     POLYGON_GEOMETRY = _geometry_type.Polygon
-else:  # QGIS < 3.30
-    POLYGON_GEOMETRY = QgsWkbTypes.PolygonGeometry
+else:  # QGIS < 3.30: polygon geometry type value
+    POLYGON_GEOMETRY = 2
 
 
 def _qgis_version_int():

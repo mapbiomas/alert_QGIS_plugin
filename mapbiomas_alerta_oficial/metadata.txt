@@ -6,10 +6,12 @@ description=Search, analyze and export MapBiomas Alerta deforestation alerts ins
 about=Official QGIS plugin of MapBiomas Alerta. It connects to the MapBiomas Alerta GraphQL API (v2) with the user's own platform account and brings validated deforestation alerts into QGIS for Brazil, Bolivia, Colombia, Peru and Indonesia.
     Features: search by whole country, biome, vector layer, point coordinate, alert code or (Brazil and Colombia) rural property code; filter by detection or publication period, minimum area, detection sources and territorial crossings; summary statistics; bar, pie and line charts; per-alert details with before/after satellite images and a link to the full report; export to CSV, XLSX, GeoPackage, Shapefile and PNG.
     Interface in Portuguese, Spanish and English. Requires internet access and a free account on the MapBiomas Alerta platform of the chosen country. Step-by-step user guides for each country are available in the repository (docs folder).
-version=1.0.0
+version=1.0.1
 author=Lana Teixeira, Glauco Munsberg (MapBiomas)
 email=suporte.alerta@mapbiomas.org
-changelog=1.0.0 (2026-11)
+changelog=1.0.1 (2026-11)
+    - Qt6 compatibility check fix for the polygon geometry type.
+    1.0.0 (2026-11)
     - First public release in the QGIS Plugin Repository.
     - Brazil, Bolivia, Colombia, Peru and Indonesia; interface in Portuguese, Spanish and English.
     - Areas of interest: whole country, biome (Ecozone in Peru, Province in Indonesia), vector layer, coordinate, alert code and rural property (CAR in Brazil, Catastro Rural in Colombia).
@@ -26,5 +28,4 @@ icon=icon.png
 experimental=False
 deprecated=False
 hasProcessingProvider=False
-supportsQt6=True
 server=False
