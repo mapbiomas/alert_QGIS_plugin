@@ -115,7 +115,7 @@ def main():
     meta = read_metadata()
     check_metadata(meta)
     files = list(plugin_files())
-    for required in ("__init__.py", "metadata.txt", "LICENSE.txt"):
+    for required in ("__init__.py", "metadata.txt", "LICENSE"):
         if not any(relative.as_posix() == required for _path, relative in files):
             fail("{} is missing from the plugin folder".format(required))
     compile_sources(files)
