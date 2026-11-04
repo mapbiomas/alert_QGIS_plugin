@@ -8906,9 +8906,11 @@ class MapBiomasAlertDockWidget(QDockWidget):
                     except (TypeError, ValueError):
                         return 1, str(item[0])
             elif chronological:
-                sort_key = lambda item: item[0]
+                def sort_key(item):
+                    return item[0]
             else:
-                sort_key = lambda item: item[1]
+                def sort_key(item):
+                    return item[1]
             all_items = sorted(
                 totals.items(), key=sort_key, reverse=not chronological,
             )
