@@ -10,7 +10,7 @@ The QGIS Plugin Repository approves plugins that meet the rules below. This repo
 |---|---|
 | Metadata with name, qgisMinimumVersion, description, about, version, author, email | `mapbiomas_alerta_oficial/metadata.txt` |
 | Links to a public code repository, issue tracker and homepage | `repository`, `tracker`, `homepage` in `metadata.txt` |
-| GPLv2-or-later compatible license, included in the package | `LICENSE` and `mapbiomas_alerta_oficial/LICENSE.txt` |
+| GPLv2-or-later compatible license, included in the package | `LICENSE` and `mapbiomas_alerta_oficial/LICENSE` |
 | English description and minimal documentation | `metadata.txt`, `README.md`, `docs/user-guides/` |
 | Version in dotted notation | `version=1.0.0` |
 | No binaries, no `__pycache__`, `.git` or hidden folders in the ZIP | enforced by `scripts/package_plugin.py` |
