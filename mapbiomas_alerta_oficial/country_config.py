@@ -323,9 +323,11 @@ COUNTRIES = {
         "enabled": True,
         "api_url": "https://plataforma.alerta.mapbiomas.org/api/v2/graphql",
         "api_crs": "EPSG:4326",
+        # Publishes the annual report (RAD): mentioned in the Charts tab
+        # notice. Set to True for a country once it publishes its own.
+        "has_annual_report": True,
         # Empty means every category in CROSSING_OPTIONS is available.
-        # Left out of the crossing filter and the charts (decided with
-        # the MapBiomas Alerta team).
+        # Left out of the crossing filter and the charts.
         "crossing_fields_exclude": HIDDEN_BRAZIL_CROSSING_FIELDS,
         # Embargoes, authorizations and inspection actions are only
         # crossed in Brazil (none in the alertIntersections of the other

@@ -56,6 +56,19 @@ class MapBiomasAlertaOficialPlugin:
             self.dock_widget = None
 
     def unload(self):
+        # QGIS closing or plugin unloaded: end the API sessions kept for
+        # reuse (signOut), as the API usage policy asks.
+        try:
+            from .api_client import MapBiomasApiClient
+
+            MapBiomasApiClient.sign_out_all()
+        except Exception as error:
+            from qgis.core import QgsMessageLog
+
+            QgsMessageLog.logMessage(
+                "Could not close the API sessions: {}".format(error),
+                "MapBiomas Alerta Oficial",
+            )
         if self.dock_widget is not None:
             try:
                 self.dock_widget.shutdown()

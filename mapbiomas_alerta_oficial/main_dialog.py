@@ -49,6 +49,7 @@ from qgis.PyQt.QtGui import (
     QFont,
     QImage,
     QPainter,
+    QPen,
     QPalette,
     QPixmap,
     QCursor,
@@ -249,8 +250,8 @@ INTERSECTION_AREA_KEYS = frozenset(
     "{}area".format(key) for key in INTERSECTION_GROUP_KEYS
 )
 
-# Crossings left out of "Campo para comparar" (decided with the MapBiomas
-# Alerta team): forest management, geoparks, APP and Legal Reserve.
+# Crossings left out of "Campo para comparar": forest management,
+# geoparks, APP and Legal Reserve.
 HIDDEN_CHART_GROUPS = frozenset(
     ("manflorest", "geoparque", "app", "reservalegal")
 )
@@ -785,8 +786,7 @@ class CheckableComboBox(FocusComboBox):
 
 class TwoColumnForm(QGridLayout):
     """Drop-in for the QFormLayout.addRow(label, field) calls of the chart
-    configuration: fields go two per row, each label above its field
-    (proposal v2)."""
+    configuration: fields go two per row, each label above its field."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -904,8 +904,8 @@ class HelpIconLabel(QLabel):
             "border: 1px solid #7F8C85; font-weight: 700; }"
         )
         # The balloon is a separate top-level window: delete it together
-        # with the icon, otherwise every open/close of the panel left
-        # dozens of hidden windows behind.
+        # with the icon, otherwise every open/close of the panel would
+        # leave hidden windows behind.
         self.destroyed.connect(self.popup.deleteLater)
 
     def set_help_text(self, help_text):
@@ -1100,6 +1100,7 @@ class BarChartWidget(QLabel):
         painter.setPen(QColor("#cbd4ce"))
         painter.drawLine(left, top + height, left + width, top + height)
         points = []
+        series_points = {}
         for item in self._items:
             label, value = item[0], float(item[1] or 0)
             category_index = categories.index(label)
@@ -1112,7 +1113,14 @@ class BarChartWidget(QLabel):
             y = top + height - bar_height
             color = QColor(self.COLORS[series_index % 2])
             if self._chart_type == "line":
-                points.append((x + bar_width / 2, y))
+                if comparison:
+                    # One line per layer: every point sits at the centre of
+                    # its category slot, so both lines share the same x.
+                    series_points.setdefault(series_index, []).append(
+                        (left + category_index * slot + slot / 2, y)
+                    )
+                else:
+                    points.append((x + bar_width / 2, y))
             else:
                 painter.fillRect(int(x), int(y), max(1, int(bar_width)),
                                  max(0, int(bar_height)), color)
@@ -1123,9 +1131,34 @@ class BarChartWidget(QLabel):
                 painter.fontMetrics().horizontalAdvance(value_text) + 12,
             )
             value_x = int(x + (bar_width - value_width) / 2)
+            value_y = max(top, int(y) - 22)
+            if self._chart_type == "line" and comparison:
+                # Labels of the two lines would overlap at the same x:
+                # first layer above its point, second layer below.
+                value_x = int(
+                    left + category_index * slot + (slot - value_width) / 2
+                )
+                values_here = [
+                    float(other[1] or 0) for other in self._items
+                    if other[0] == label
+                ]
+                other_value = max(
+                    (v for v in values_here), default=value
+                ) if len(values_here) < 2 else (
+                    values_here[1] if series_index == 0 else values_here[0]
+                )
+                # Higher point gets its value above, lower point below
+                # (ties: first layer above).
+                above = value > other_value or (
+                    value == other_value and series_index == 0
+                )
+                value_y = (
+                    max(top, int(y) - 24) if above
+                    else min(top + height - 20, int(y) + 6)
+                )
             painter.drawText(
                 value_x,
-                max(top, int(y) - 22),
+                value_y,
                 value_width,
                 20,
                 Qt.AlignmentFlag.AlignCenter,
@@ -1164,6 +1197,20 @@ class BarChartWidget(QLabel):
                     legend_text,
                 )
                 legend_x += text_width + 52
+        for index, line_points in series_points.items():
+            color = QColor(self.COLORS[index % 2])
+            pen = QPen(color)
+            pen.setWidth(2)
+            painter.setPen(pen)
+            for first, second in zip(line_points, line_points[1:]):
+                painter.drawLine(
+                    int(first[0]), int(first[1]),
+                    int(second[0]), int(second[1]),
+                )
+            painter.setBrush(color)
+            painter.setPen(color)
+            for x, y in line_points:
+                painter.drawEllipse(int(x - 4), int(y - 4), 8, 8)
         if self._chart_type == "line" and points:
             painter.setPen(QColor("#832413"))
             for first, second in zip(points, points[1:]):
@@ -1405,6 +1452,11 @@ class MapBiomasAlertDockWidget(QDockWidget):
     # the geometry of many alerts is what costs the most, both in wait
     # time and in load on the API.
     LARGE_SEARCH_WARNING_THRESHOLD = 5000
+    # Above this, ask before paginating: very large extracts should come
+    # from the platform's download page (API usage policy, section 7).
+    HUGE_SEARCH_CONFIRM_THRESHOLD = 50000
+    # "Alertas do mesmo imóvel": cards (alert + images) loaded per click.
+    SAME_PROPERTY_BATCH = 10
     # Hard limit on the search period — above this, the search is blocked
     # and the person needs to shrink the interval or run more than one
     # search (one per year, for instance). 366 instead of 365 so it
@@ -1703,6 +1755,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 self.comparison_table_header_labels()
             )
         self.update_top_municipality_title()
+        self.update_chart_data_notice()
         if hasattr(self, "crossing_field_combo") and hasattr(
             self, "api_client"
         ):
@@ -1829,7 +1882,10 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 self.populate_chart_fields(layer)
             except (RuntimeError, AttributeError):
                 pass
-        for button_name in ("notice_shortcut_button", "expand_chart_button"):
+        for button_name in (
+            "notice_shortcut_button", "expand_chart_button",
+            "quick_logout_button",
+        ):
             button = getattr(self, button_name, None)
             if button is not None:
                 button.setMinimumWidth(0)
@@ -2248,7 +2304,46 @@ class MapBiomasAlertDockWidget(QDockWidget):
         api_font = self.login_status_label.font()
         api_font.setBold(True)
         self.login_status_label.setFont(api_font)
-        layout.addWidget(self.login_status_label)
+        # Status line with an always-visible "Sair" while connected (the
+        # SAIR button inside "Acesso à API" is hidden once that section
+        # collapses after the login).
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(6)
+        status_row.addWidget(self.login_status_label, 1)
+        self.quick_logout_button = QPushButton("Sair")
+        self.register_translatable(self.quick_logout_button, "Sair")
+        self.quick_logout_button.setToolTip(
+            "Encerra a sessão da API (as credenciais salvas continuam)."
+        )
+        self.register_translatable(
+            self.quick_logout_button,
+            "Encerra a sessão da API (as credenciais salvas continuam).",
+            "setToolTip",
+        )
+        self.quick_logout_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_logout_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.quick_logout_button.setVisible(False)
+        status_row.addWidget(self.quick_logout_button)
+        layout.addLayout(status_row)
+        # Fixed reminder while connected: closing the panel signs out
+        # (see shutdown), even if QGIS stays open.
+        self.session_note_label = QLabel(
+            "Ao fechar o painel, você sai da conta da API."
+        )
+        self.register_translatable(
+            self.session_note_label,
+            "Ao fechar o painel, você sai da conta da API.",
+        )
+        self.session_note_label.setObjectName("informationLabel")
+        self.session_note_label.setWordWrap(True)
+        self.session_note_label.setStyleSheet(
+            "color: #59666b; font-size: 11px;"
+        )
+        self.session_note_label.setVisible(False)
+        layout.addWidget(self.session_note_label)
         layout.addWidget(self.login_section)
 
         parent_layout.addWidget(header)
@@ -2853,7 +2948,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
         # Accepts a dot or a comma as decimal separator whatever the system
         # locale (QDoubleValidator follows the locale and, on a Portuguese
-        # or Spanish Windows, rejected the dot used in the examples). The
+        # or Spanish Windows, rejects the dot used in the examples). The
         # range is checked when the search runs (get_search_bbox).
         coordinate_pattern = QRegularExpression(r"^-?\d{0,3}([.,]\d{0,10})?$")
         self.longitude_edit.setValidator(
@@ -3365,7 +3460,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
             self.layers_export_csv_button, "TABELA DE ATRIBUTOS (CSV)"
         )
         # This tab exports the full attribute table; the "main
-        # information" CSV moved to the Statistics tab.
+        # information" CSV is exported from the Statistics tab.
         csv_export_label.setVisible(False)
         csv_export_row.setVisible(False)
         self.csv_export_mode_combo.setCurrentIndex(
@@ -3536,7 +3631,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
         )
         # Key numbers as cards at the top of the tab. The labels are
         # the same ones update_result_summary() already fills.
-        # Search progress, shown while the polygons download (v3).
+        # Search progress, shown while the polygons download.
         self.search_progress_frame = QFrame()
         self.search_progress_frame.setObjectName("statCard")
         self.search_progress_frame.setStyleSheet(
@@ -3790,9 +3885,8 @@ class MapBiomasAlertDockWidget(QDockWidget):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        # Only one layer is analysed. The comparison combo still
-        # exists (hidden, always "Não comparar") so the chart code that
-        # reads it keeps working unchanged.
+        # Main layer plus an optional second search layer (same country:
+        # switching country removes the previous country's result layers).
         layer_form = QVBoxLayout()
         layer_form.setSpacing(3)
         layer1_label = QLabel("Camada")
@@ -3804,7 +3898,17 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.register_combo_item(
             self.comparison_layer_combo, 0, "Não comparar"
         )
-        self.comparison_layer_combo.setVisible(False)
+        comparison_label = QLabel("Comparar com")
+        self.register_translatable(comparison_label, "Comparar com")
+        layer_form.addWidget(comparison_label)
+        layer_form.addWidget(
+            self.create_help_field(
+                self.comparison_layer_combo,
+                "Outra camada de busca do mesmo país, desenhada lado a "
+                "lado (barras) ou como uma segunda linha. Só entram os "
+                "campos que as duas camadas têm em comum.",
+            )
+        )
         layout.addLayout(layer_form)
 
         chart_form = TwoColumnForm()
@@ -3846,6 +3950,18 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.chart_limit_spin = FocusSpinBox()
         self.chart_limit_spin.setRange(3, 20)
         self.chart_limit_spin.setValue(10)
+        self.chart_value_mode_combo = FocusComboBox()
+        self.chart_value_mode_combo.addItem("Valores absolutos", "absolute")
+        self.register_combo_item(
+            self.chart_value_mode_combo, 0, "Valores absolutos"
+        )
+        self.chart_value_mode_combo.addItem(
+            "% do total de cada camada", "percent"
+        )
+        self.register_combo_item(
+            self.chart_value_mode_combo, 1, "% do total de cada camada"
+        )
+        self.chart_value_mode_combo.setEnabled(False)
         chart_type_label = QLabel("Tipo de gráfico")
         self.register_translatable(chart_type_label, "Tipo de gráfico")
         chart_form.addRow(
@@ -3895,6 +4011,17 @@ class MapBiomasAlertDockWidget(QDockWidget):
             self.create_help_field(
                 self.chart_source_mode_combo,
                 "Separa cada fonte ou mantém a combinação registrada no alerta.",
+            ),
+        )
+        chart_value_mode_label = QLabel("Valores")
+        self.register_translatable(chart_value_mode_label, "Valores")
+        chart_form.addRow(
+            chart_value_mode_label,
+            self.create_help_field(
+                self.chart_value_mode_combo,
+                "Na comparação, mostra cada categoria como % do total da "
+                "própria camada, para comparar camadas de tamanhos "
+                "diferentes.",
             ),
         )
         chart_category_label = QLabel("Valor específico")
@@ -4321,6 +4448,19 @@ class MapBiomasAlertDockWidget(QDockWidget):
         chart_title_row.addWidget(title, 1)
         self.chart_title_row = chart_title_row
         layout.addLayout(chart_title_row)
+        # Data notice (current year partial, RAD) with the link to the
+        # country's "alertas por status" page — see update_chart_data_notice.
+        self.chart_data_notice_label = QLabel()
+        self.chart_data_notice_label.setObjectName("informationLabel")
+        self.chart_data_notice_label.setWordWrap(True)
+        self.chart_data_notice_label.setTextFormat(Qt.TextFormat.RichText)
+        self.chart_data_notice_label.setOpenExternalLinks(True)
+        self.chart_data_notice_label.setStyleSheet(
+            "background: #fff6e5; border: 1px solid #e4b64a; "
+            "border-radius: 4px; padding: 6px; color: #5a4a1a;"
+        )
+        layout.addWidget(self.chart_data_notice_label)
+        self.update_chart_data_notice()
         self.chart_widget = BarChartWidget()
         self.chart_scroll = QScrollArea()
         self.chart_scroll.setWidgetResizable(False)
@@ -4524,6 +4664,9 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.comparison_layer_combo.currentIndexChanged.connect(
             self.change_comparison_layer
         )
+        self.chart_value_mode_combo.currentIndexChanged.connect(
+            self.update_chart_configuration_controls
+        )
         self.export_summary_button.clicked.connect(
             self.with_full_layer(self.export_result_summary)
         )
@@ -4609,6 +4752,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
         self.login_button.clicked.connect(self.login_api)
         self.logout_button.clicked.connect(self.logout_api)
+        self.quick_logout_button.clicked.connect(self.logout_api)
         self.password_edit.returnPressed.connect(self.login_api)
         self.remember_login_checkbox.toggled.connect(
             self.handle_remember_login_changed
@@ -4943,7 +5087,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
     def update_section_summaries(self, area_text):
         """Texts shown on the right of each Filters section while it is
-        collapsed (v2)."""
+        collapsed."""
         if not hasattr(self, "crossing_section"):
             return
         self.area_section.set_summary(area_text)
@@ -5986,24 +6130,20 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 else self.selected_biome_filter()
             )
             # Exclusive searches (by alert code, by CAR, or by
-            # coordinate) used not to send startDate/endDate, since the
-            # chosen filter is already exact on its own. Except that
-            # combination (alertCodes or propertyCodes with NO date at all) is
-            # exactly what caused HTTP 500 in real-world tests — both for
-            # alert-code and CAR search. Sending a very wide date range
-            # here doesn't change which alerts come back (the chosen
-            # filter is still exact), it just avoids that suspicious
-            # combination.
+            # coordinate) also send a very wide date range: the API
+            # answers HTTP 500 to alertCodes/propertyCodes without any
+            # date. The range doesn't change which alerts come back (the
+            # chosen filter is still exact).
             wide_date_range = (
                 ("2018-01-01", "2030-12-31") if exclusive_search else (None, None)
             )
 
             # Before downloading the full geometry (which costs the most,
             # both in wait time and load on the API), query just the
-            # count — the same summary query that already ran later, but
-            # moved up here so a non-blocking warning can be shown.
-            # Doesn't run for exclusive searches (alert code, CAR,
-            # coordinate), which are already small by nature.
+            # count, so a warning or a confirmation can be shown first.
+            # download_alerts reuses this result. Doesn't run for
+            # exclusive searches (alert code, CAR, coordinate), which are
+            # already small by nature.
             precomputed_statistics = None
             if not exclusive_search:
                 self.update_search_progress(0, 0, "summary")
@@ -6033,6 +6173,14 @@ class MapBiomasAlertDockWidget(QDockWidget):
                     .get("summary", {})
                     .get("total")
                 )
+                if (
+                    estimated_total is not None
+                    and estimated_total > self.HUGE_SEARCH_CONFIRM_THRESHOLD
+                    and not self.confirm_huge_search(estimated_total)
+                ):
+                    raise QueryCancelledError(
+                        "Busca cancelada antes do download."
+                    )
                 if (
                     estimated_total is not None
                     and estimated_total > self.LARGE_SEARCH_WARNING_THRESHOLD
@@ -6203,7 +6351,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 "has_analytics": self.include_analytics_checkbox.isChecked(),
             }
             self.populate_selected_area_territory_rows(result_layer)
-            # Full normalization (all ~18 territorial categories) is now
+            # Full normalization (all ~18 territorial categories) is
             # on demand — normalize_territory_area_rows(categories=...)
             # only computes what each screen actually needs, when it
             # needs it (e.g. only "Municipio" for the summary below;
@@ -6565,7 +6713,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
         approximate=False, exact=True,
     ):
         """Right after the summary query: official numbers in the
-        Statistics tab, plus the download progress (v3)."""
+        Statistics tab, plus the download progress."""
         if not statistics or not (exact or approximate):
             return
         summary = statistics.get("summary") or {}
@@ -7279,12 +7427,12 @@ class MapBiomasAlertDockWidget(QDockWidget):
         type_model = self.chart_type_combo.model()
         for row in range(self.chart_type_combo.count()):
             chart_type = self.chart_type_combo.itemData(row)
-            compatible = not comparing or chart_type == "bar"
+            compatible = not comparing or chart_type in ("bar", "line")
             self.chart_type_combo.view().setRowHidden(row, not compatible)
             item = type_model.item(row)
             if item is not None:
                 item.setEnabled(compatible)
-        if comparing and self.chart_type_combo.currentData() != "bar":
+        if comparing and self.chart_type_combo.currentData() == "pie":
             self.chart_type_combo.blockSignals(True)
             self.chart_type_combo.setCurrentIndex(
                 self.chart_type_combo.findData("bar")
@@ -7292,6 +7440,15 @@ class MapBiomasAlertDockWidget(QDockWidget):
             self.chart_type_combo.blockSignals(False)
 
         calculation = self.chart_metric_combo.currentData()
+        # % of each layer's total only makes sense for counts and sums.
+        percent_allowed = comparing and calculation != "average"
+        self.chart_value_mode_combo.setEnabled(percent_allowed)
+        if not percent_allowed and (
+            self.chart_value_mode_combo.currentData() != "absolute"
+        ):
+            self.chart_value_mode_combo.blockSignals(True)
+            self.chart_value_mode_combo.setCurrentIndex(0)
+            self.chart_value_mode_combo.blockSignals(False)
         self.chart_value_combo.setEnabled(
             calculation != "count" and has_numeric and not is_crossing_area_group
         )
@@ -7414,6 +7571,58 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 start.toString("dd/MM/yyyy"), end.toString("dd/MM/yyyy")
             )
         return layer.name()
+
+    def unique_chart_layer_labels(self, layers):
+        """Legend names for the compared layers: the layer name in QGIS
+        (what the user sees in the Layers panel). Identical names get the
+        search period and, if still equal, a number, so the two series
+        never merge into one."""
+        labels = [layer.name() for layer in layers]
+        if len(set(labels)) < len(labels):
+            labels = [
+                "{} ({})".format(layer.name(), self.chart_layer_label(layer))
+                for layer in layers
+            ]
+        if len(set(labels)) < len(labels):
+            labels = [
+                "{} [{}]".format(layer.name(), index)
+                for index, layer in enumerate(layers, 1)
+            ]
+        return labels
+
+    @staticmethod
+    def chronological_sort_key(label):
+        text = str(label or "").strip()
+        try:
+            return 0, float(text), ""
+        except ValueError:
+            return 1, 0.0, text
+
+    def chart_percent_of_layer(
+        self, layer, totals, calculation, value_field, is_crossing_area_group
+    ):
+        """Each category as % of the layer's own total: number of alerts
+        (count) or sum of the numeric field over all alerts (sum). For
+        crossing areas the base is the sum of the categories. A multivalued
+        field (biome, source split...) may add up to more than 100 %."""
+        denominator = 0.0
+        if is_crossing_area_group:
+            denominator = sum(totals.values())
+        elif calculation == "count":
+            denominator = float(layer.featureCount())
+        else:
+            field = self.find_existing_field(layer, [value_field])
+            if field is not None:
+                for feature in layer.getFeatures():
+                    try:
+                        denominator += float(feature[field] or 0)
+                    except (TypeError, ValueError):
+                        continue
+        if denominator <= 0:
+            return {key: 0.0 for key in totals}
+        return {
+            key: 100.0 * value / denominator for key, value in totals.items()
+        }
 
     def result_query_mode(self, layer):
         """Return the spatial/search mode that produced a result layer."""
@@ -8630,7 +8839,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
         return totals if totals else None
 
     def update_chart(self):
-        """Agrega a camada pelos campos escolhidos na tabela de atributos."""
+        """Aggregates the layer(s) by the fields chosen for the chart."""
         layer = self.result_layer()
         if layer is None or not hasattr(self, "chart_widget"):
             if hasattr(self, "chart_widget"):
@@ -8823,13 +9032,22 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
         layers = self.chart_layers()
         comparison = len(layers) == 2
+        percent_mode = (
+            comparison
+            and calculation != "average"
+            and self.chart_value_mode_combo.currentData() == "percent"
+        )
+        if percent_mode:
+            self.chart_widget.set_value_format(
+                integer_values=False, suffix=" %"
+            )
         type_model = self.chart_type_combo.model()
         for row in range(self.chart_type_combo.count()):
             chart_type = self.chart_type_combo.itemData(row)
             type_model.item(row).setEnabled(
-                not comparison or chart_type == "bar"
+                not comparison or chart_type in ("bar", "line")
             )
-        if comparison and self.chart_type_combo.currentData() != "bar":
+        if comparison and self.chart_type_combo.currentData() == "pie":
             self.chart_type_combo.blockSignals(True)
             self.chart_type_combo.setCurrentIndex(
                 self.chart_type_combo.findData("bar")
@@ -8870,6 +9088,17 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 normalized_aggregated.append(
                     (candidate_layer, normalized_totals)
                 )
+            if percent_mode:
+                normalized_aggregated = [
+                    (
+                        candidate_layer,
+                        self.chart_percent_of_layer(
+                            candidate_layer, totals, calculation,
+                            value_field, is_crossing_area_group,
+                        ),
+                    )
+                    for candidate_layer, totals in normalized_aggregated
+                ]
             categories = set(display_labels)
             category_totals = {
                 category: sum(
@@ -8878,16 +9107,30 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 )
                 for category in categories
             }
+            # The categories shown are the largest ones (both layers
+            # together); year/month fields are then drawn in time order.
             ordered_categories = sorted(
                 categories, key=lambda item: category_totals[item], reverse=True
             )[:self.chart_limit_spin.value()]
+            if str(group_field).lower() in ("anomes", "ano", "mes"):
+                ordered_categories = sorted(
+                    ordered_categories,
+                    key=lambda item: self.chronological_sort_key(
+                        display_labels[item]
+                    ),
+                )
+            series_labels = self.unique_chart_layer_labels(
+                [candidate_layer for candidate_layer, _ in aggregated]
+            )
             items = []
             for category in ordered_categories:
-                for candidate_layer, totals in normalized_aggregated:
+                for index, (_candidate_layer, totals) in enumerate(
+                    normalized_aggregated
+                ):
                     items.append((
                         display_labels[category],
                         totals.get(category, 0.0),
-                        self.chart_layer_label(candidate_layer),
+                        series_labels[index],
                     ))
             all_items = items
         else:
@@ -8920,6 +9163,10 @@ class MapBiomasAlertDockWidget(QDockWidget):
             items = all_items[:self.chart_limit_spin.value()]
         self.chart_widget.set_items(items)
         calculation_label = self.chart_metric_combo.currentText()
+        if percent_mode:
+            calculation_label = self.tr(
+                "{} (% do total de cada camada)", calculation_label
+            )
         value_label = (
             ""
             if calculation == "count"
@@ -8986,7 +9233,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
                     if selected_category is not None
                     else ""
                 ),
-                len(items),
+                len({item[0] for item in items}),
                 " ".join(notes),
             )
         )
@@ -9259,8 +9506,8 @@ class MapBiomasAlertDockWidget(QDockWidget):
     @classmethod
     def write_csv_table(cls, path, headers, rows):
         # Same serialization as the main CSV export (decimal comma): raw
-        # floats like 1871.043602 were read by Excel pt-BR as
-        # 1.871.043.602 in the crossings table.
+        # floats like 1871.043602 would be read by Excel pt-BR as
+        # 1.871.043.602.
         with open(path, "w", encoding="utf-8-sig", newline="") as output:
             writer = csv.writer(output, delimiter=";", quoting=csv.QUOTE_MINIMAL)
             writer.writerow(headers)
@@ -9378,7 +9625,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
     @staticmethod
     def write_xlsx(path, headers, rows):
-        MainDialog.write_xlsx_sheets(
+        MapBiomasAlertDockWidget.write_xlsx_sheets(
             path, [("Estatísticas", headers, rows)]
         )
 
@@ -10648,7 +10895,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
         return feature if feature.isValid() else None
 
     def set_same_property_progress(self, message, button_text):
-        """Mostra imediatamente o andamento das consultas relacionadas."""
+        """Shows the progress of the related-alert queries right away."""
         self.same_crossing_button.setEnabled(False)
         self.same_crossing_button.setText(button_text)
         self.same_crossing_status_label.setText(message)
@@ -10770,6 +11017,8 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
     def clear_same_property_cards(self):
         self.same_property_related_loaded = False
+        self._same_property_pending = []
+        self.same_property_more_button = None
         if hasattr(self, "close_same_property_button"):
             self.close_same_property_button.setVisible(False)
         while self.same_property_layout.count():
@@ -11149,7 +11398,13 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.same_property_layout.addWidget(scope_note)
 
         total_alerts = sum(len(group["alerts"]) for group in groups)
-        processed_alerts = 0
+        # Cards are created SAME_PROPERTY_BATCH at a time (each one queries
+        # the alert and downloads up to two images); the rest waits for
+        # the "load more" button.
+        self._same_property_pending = []
+        self._same_property_total = total_alerts
+        self._same_property_done = 0
+        self._same_property_layer = layer
         for group in groups:
             summary = group["summary"]
             alerts = group["alerts"]
@@ -11184,29 +11439,19 @@ class MapBiomasAlertDockWidget(QDockWidget):
             property_text.setWordWrap(True)
             section.content_layout.addWidget(property_text)
             # Add the section before loading its cards so each alert shows
-            # up as soon as it's ready, instead of all at once at the end
-            # (with 2+ alerts it looked like only one had been found).
+            # up as soon as it's ready, instead of all at once at the end.
             self.same_property_layout.addWidget(section)
             self.same_property_scroll.setVisible(True)
             for alert in alerts:
-                processed_alerts += 1
-                alert_code = str(alert.get("alertCode") or "—")
-                self.set_same_property_progress(
-                    self.tr(
-                        "Carregando alerta {} de {} (código {}) e suas "
-                        "imagens...",
-                        processed_alerts, total_alerts, alert_code,
-                    ),
-                    self.tr(
-                        "CARREGANDO ALERTA {}/{}...",
-                        processed_alerts, total_alerts,
-                    ),
-                )
-                section.content_layout.addWidget(
-                    self.create_same_property_api_card(layer, alert)
-                )
-                QgsApplication.processEvents()
+                self._same_property_pending.append((section, alert))
 
+        self.same_property_more_button = AutoFitPushButton(
+            self.tr("CARREGAR MAIS")
+        )
+        self.same_property_more_button.clicked.connect(
+            self.load_more_same_property_alerts
+        )
+        self.same_property_layout.addWidget(self.same_property_more_button)
         self.same_property_layout.addStretch()
         self.same_property_scroll.setVisible(True)
         self.same_property_related_loaded = True
@@ -11215,13 +11460,76 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.same_crossing_button.setText(
             self.tr("OUTROS ALERTAS E IMAGENS ADICIONADOS ABAIXO")
         )
-        self.same_crossing_status_label.setText(
-            self.tr(
+        self.load_more_same_property_alerts()
+
+    def load_more_same_property_alerts(self, *args):
+        """Creates the next SAME_PROPERTY_BATCH cards of "alertas do mesmo
+        imóvel" and updates the "load more" button."""
+        pending = getattr(self, "_same_property_pending", None) or []
+        button = getattr(self, "same_property_more_button", None)
+        try:
+            if button is not None:
+                button.setEnabled(False)
+        except RuntimeError:
+            button = None
+        total_alerts = getattr(self, "_same_property_total", 0)
+        layer = getattr(self, "_same_property_layer", None)
+        batch = pending[:self.SAME_PROPERTY_BATCH]
+        del pending[:self.SAME_PROPERTY_BATCH]
+        for section, alert in batch:
+            if self._shutdown_complete:
+                return
+            self._same_property_done += 1
+            alert_code = str(alert.get("alertCode") or "—")
+            self.set_same_property_progress(
+                self.tr(
+                    "Carregando alerta {} de {} (código {}) e suas "
+                    "imagens...",
+                    self._same_property_done, total_alerts, alert_code,
+                ),
+                self.tr(
+                    "CARREGANDO ALERTA {}/{}...",
+                    self._same_property_done, total_alerts,
+                ),
+            )
+            try:
+                section.content_layout.addWidget(
+                    self.create_same_property_api_card(layer, alert)
+                )
+            except RuntimeError:
+                # Section removed meanwhile (panel cleared).
+                return
+            QgsApplication.processEvents()
+        if button is not None:
+            try:
+                remaining = len(pending)
+                button.setVisible(remaining > 0)
+                button.setEnabled(remaining > 0)
+                button.setText(
+                    self.tr(
+                        "CARREGAR MAIS {} (FALTAM {})",
+                        min(self.SAME_PROPERTY_BATCH, remaining), remaining,
+                    )
+                )
+            except RuntimeError:
+                pass
+        self.same_crossing_button.setEnabled(False)
+        self.same_crossing_button.setText(
+            self.tr("OUTROS ALERTAS E IMAGENS ADICIONADOS ABAIXO")
+        )
+        if pending:
+            status = self.tr(
+                "{} de {} outro(s) alerta(s) carregados. Use o botão "
+                "abaixo para carregar mais.",
+                self._same_property_done, total_alerts,
+            )
+        else:
+            status = self.tr(
                 "Processamento concluído: {} outro(s) alerta(s) e suas "
                 "imagens foram carregados.",
                 total_alerts,
             )
-        )
+        self.same_crossing_status_label.setText(status)
         self.same_crossing_status_label.setVisible(True)
 
     def open_same_crossing_alert(self, item):
@@ -11449,6 +11757,83 @@ class MapBiomasAlertDockWidget(QDockWidget):
             return
         self.open_alert_report(self.current_detail_alert_code)
 
+    CHART_DATA_NOTICE = (
+        "A plataforma é atualizada semanalmente com o conjunto de alertas "
+        "processados na semana anterior. Portanto, os dados do ano "
+        "corrente são sempre parciais e sujeitos a alterações devido ao "
+        "tempo necessário para processar e publicar os alertas."
+    )
+    # Only for countries that publish the annual report (country_config
+    # "has_annual_report").
+    CHART_DATA_NOTICE_RAD = (
+        "Quando os dados de um ano são consolidados e sistematizados, "
+        "publicamos o Relatório Anual de Desmatamento (RAD), disponível no "
+        "site do MapBiomas Alerta."
+    )
+
+    def update_chart_data_notice(self):
+        """Fills the Charts tab notice in the current language, linking to
+        the current country's alerts-by-status page."""
+        label = getattr(self, "chart_data_notice_label", None)
+        if label is None:
+            return
+        country = (
+            self.api_client.country
+            if getattr(self, "api_client", None) is not None else {}
+        )
+        text = html.escape(self.tr(self.CHART_DATA_NOTICE))
+        if country.get("has_annual_report"):
+            text += " " + html.escape(self.tr(self.CHART_DATA_NOTICE_RAD))
+        base_url = str(country.get("platform_url") or "")
+        if base_url:
+            url = base_url.rstrip("/") + "/alert_by_status"
+            text += ' <a href="{}">{}</a>'.format(
+                html.escape(url, quote=True),
+                html.escape(self.tr("Ver alertas por status na plataforma")),
+            )
+        label.setText("ⓘ " + text)
+
+    def platform_downloads_url(self):
+        base_url = str(self.api_client.country.get("platform_url") or "")
+        return base_url.rstrip("/") + "/downloads" if base_url else ""
+
+    def confirm_huge_search(self, estimated_total):
+        """Asks before a very large search. Returns True to continue."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.tr("Busca muito grande"))
+        box.setText(
+            self.tr(
+                "Esta busca deve retornar aproximadamente {} alertas. "
+                "Baixar tudo pela API leva bastante tempo e pesa no "
+                "serviço, que é compartilhado por todos os usuários.\n\n"
+                "Para recortes grandes, prefira a página de downloads da "
+                "plataforma (CSV ou Shapefile de todos os alertas "
+                "publicados), ou reduza o período ou a área da busca.",
+                self.format_integer(estimated_total),
+            )
+        )
+        continue_button = box.addButton(
+            self.tr("Continuar mesmo assim"),
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        downloads_button = None
+        if self.platform_downloads_url():
+            downloads_button = box.addButton(
+                self.tr("Abrir downloads da plataforma"),
+                QMessageBox.ButtonRole.ActionRole,
+            )
+        cancel_button = box.addButton(
+            self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole
+        )
+        box.setDefaultButton(cancel_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if downloads_button is not None and clicked is downloads_button:
+            QDesktopServices.openUrl(QUrl(self.platform_downloads_url()))
+            return False
+        return clicked is continue_button
+
     def open_alert_report(self, alert_code):
         base_url = self.api_client.country.get("platform_url", "")
         url = "{}alerta/{}".format(
@@ -11598,6 +11983,11 @@ class MapBiomasAlertDockWidget(QDockWidget):
         )
         if self.api_client.country.get("code") != config.get("code"):
             self.remove_all_result_layers()
+            # The previous country's session stays available for reuse
+            # (up to 4 h 30 min) if the person switches back while the
+            # panel is open; it is ended with signOut on "Sair" or when
+            # the panel closes.
+            self.api_client.save_catalog_cache()
             self.api_client = MapBiomasApiClient(config)
 
         # Only suggest the country's default language if the person hasn't
@@ -11651,6 +12041,11 @@ class MapBiomasAlertDockWidget(QDockWidget):
         if enabled and not self.api_client.authenticated:
             self.login_status_label.setText(self.tr("API desconectada"))
             self.schedule_saved_login()
+        elif enabled:
+            self.login_status_label.setText(
+                self.tr("Retomando a sessão da API...")
+            )
+            QTimer.singleShot(0, self.resume_kept_session)
         elif not enabled:
             self.login_status_label.setText(
                 self.tr("API indisponível para {}", config["name"])
@@ -11662,6 +12057,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 self.comparison_table_header_labels()
             )
         self.update_top_municipality_title()
+        self.update_chart_data_notice()
 
     def notice_settings_key(self):
         code = str(self.country_combo.currentData() or "")
@@ -12022,9 +12418,9 @@ class MapBiomasAlertDockWidget(QDockWidget):
                         options.append((field, label))
                 # Known fields with no counter (and not in
                 # UNVERIFIABLE_CROSSING_FIELDS nor in
-                # crossing_fields_exclude) shouldn't exist in the list
-                # anymore, but as a safety net, if one shows up, it isn't
-                # included outside Brazil without verification.
+                # crossing_fields_exclude) shouldn't exist in the list,
+                # but as a safety net, if one shows up, it isn't included
+                # outside Brazil without verification.
         self.crossing_field_combo.blockSignals(True)
         self.crossing_field_combo.clear()
         if options:
@@ -12103,17 +12499,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
                 email,
                 password,
             )
-            # sourceTypes + TerritoryCategory in a single request, filling
-            # the caches used by the two calls right after.
-            self.api_client.prefetch_login_catalogs()
-            self.populate_sources_from_api()
-            self.populate_biome_options()
-            self.request_crossing_options()
-            if not self.api_client.authenticated:
-                raise ApiAuthenticationError(
-                    self.api_client.analytic_fields_error
-                    or self.tr("A sessão da API expirou. Entre novamente.")
-                )
+            self.prepare_authenticated_session()
             if self.remember_login_checkbox.isChecked():
                 if not self.save_api_credentials(email, password):
                     self.remember_login_checkbox.blockSignals(True)
@@ -12134,7 +12520,9 @@ class MapBiomasAlertDockWidget(QDockWidget):
             if not silent:
                 self.show_success(self.tr("Login realizado com sucesso."))
         except Exception as error:
-            self.api_client.logout()
+            # signIn may have succeeded before a later step failed: end
+            # that session on the server too (no-op without a token).
+            self.api_client.sign_out()
             self.login_status_label.setText(
                 self.tr("Falha no login automático")
                 if silent
@@ -12142,6 +12530,54 @@ class MapBiomasAlertDockWidget(QDockWidget):
             )
             if not silent:
                 self.show_error(self.tr(str(error)))
+        finally:
+            self.country_combo.setEnabled(True)
+            self.update_auth_controls()
+
+    def prepare_authenticated_session(self):
+        """Steps after a login (or after reusing a session kept from an
+        earlier panel): catalogs (from the 7-day cache when available),
+        sources, biomes and crossings, then the catalog cache is saved."""
+        # sourceTypes + TerritoryCategory in a single request, filling
+        # the caches used by the two calls right after.
+        self.api_client.prefetch_login_catalogs()
+        self.populate_sources_from_api()
+        self.populate_biome_options()
+        self.request_crossing_options()
+        if not self.api_client.authenticated:
+            raise ApiAuthenticationError(
+                self.api_client.analytic_fields_error
+                or self.tr("A sessão da API expirou. Entre novamente.")
+            )
+        self.api_client.save_catalog_cache()
+
+    def resume_kept_session(self):
+        """The client reused a token from earlier while the panel is open
+        (country switched back): fill the panel as after a login, without
+        a new signIn. If the server no longer accepts the token, fall back
+        to the saved login."""
+        if self._shutdown_complete or not self.api_client.authenticated:
+            return
+        email = self.api_client.session_email or ""
+        self.country_combo.setEnabled(False)
+        try:
+            self.prepare_authenticated_session()
+            if email:
+                self.email_edit.setText(email)
+            self.login_status_label.setText(
+                self.tr("API conectada como {}", email)
+            )
+            self.login_section.set_expanded(False)
+        except ApiAuthenticationError:
+            self.api_client.logout()
+            self.login_status_label.setText(self.tr("API desconectada"))
+            self.schedule_saved_login()
+        except Exception as error:
+            QgsMessageLog.logMessage(
+                "Could not resume the API session: {}".format(error),
+                "MapBiomas Alerta Oficial",
+                MSG_WARNING,
+            )
         finally:
             self.country_combo.setEnabled(True)
             self.update_auth_controls()
@@ -12156,8 +12592,9 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.show_error(self.tr(str(error)))
 
     def logout_api(self):
-        """Ends the token; saved credentials remain if that option is on."""
-        self.api_client.logout()
+        """Ends the session on the server (signOut); saved credentials
+        remain if that option is on."""
+        self.api_client.sign_out()
         self.password_edit.clear()
         self.toggle_password_button.setChecked(False)
         self.login_status_label.setText(self.tr("API desconectada"))
@@ -12216,7 +12653,7 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self.restore_saved_login()
 
     def restore_saved_login(self):
-        """Recupera credenciais do QGIS e tenta autenticar automaticamente."""
+        """Loads the saved credentials from QGIS and logs in automatically."""
         settings = QgsSettings()
         auth_id = str(settings.value(self.auth_settings_key(), "") or "")
         if not auth_id:
@@ -12227,8 +12664,8 @@ class MapBiomasAlertDockWidget(QDockWidget):
         if not auth_manager.loadAuthenticationConfig(auth_id, config, True):
             # Only forget the saved reference if the entry really no longer
             # exists. A cancelled master-password prompt or a locked auth
-            # database also fails here, and dropping the reference then
-            # orphaned the saved credentials.
+            # database also fails here, and dropping the reference would
+            # orphan the saved credentials.
             try:
                 exists = auth_id in list(auth_manager.configIds())
             except (AttributeError, RuntimeError, TypeError):
@@ -12267,6 +12704,10 @@ class MapBiomasAlertDockWidget(QDockWidget):
         authenticated = self.api_client.authenticated
         self.login_button.setEnabled(config_enabled and not authenticated)
         self.logout_button.setEnabled(authenticated)
+        if hasattr(self, "session_note_label"):
+            self.session_note_label.setVisible(bool(authenticated))
+        if hasattr(self, "quick_logout_button"):
+            self.quick_logout_button.setVisible(bool(authenticated))
         self.email_edit.setEnabled(config_enabled and not authenticated)
         self.password_edit.setEnabled(config_enabled and not authenticated)
         self.remember_login_checkbox.setEnabled(
@@ -12796,7 +13237,10 @@ class MapBiomasAlertDockWidget(QDockWidget):
 
         # Compact buttons keep their natural width (the generic loop
         # above makes every push button shrinkable to zero).
-        for button_name in ("notice_shortcut_button", "expand_chart_button"):
+        for button_name in (
+            "notice_shortcut_button", "expand_chart_button",
+            "quick_logout_button",
+        ):
             button = getattr(self, button_name, None)
             if button is not None:
                 button.setSizePolicy(
@@ -12986,6 +13430,19 @@ class MapBiomasAlertDockWidget(QDockWidget):
             return
         self._shutdown_complete = True
         self.api_client.cancel_current_request()
+        # Panel closed: save the catalogs to the disk cache and end every
+        # API session of this panel (signOut), including other countries
+        # visited while it was open. The login lasts only while the plugin
+        # is in use, even if QGIS stays open for days.
+        try:
+            self.api_client.save_catalog_cache()
+            MapBiomasApiClient.sign_out_all()
+        except Exception as error:
+            QgsMessageLog.logMessage(
+                "Could not close the API session: {}".format(error),
+                "MapBiomas Alerta Oficial",
+                MSG_INFO,
+            )
         if (
             self.identify_tool is not None
             and self.iface is not None
@@ -13002,15 +13459,29 @@ class MapBiomasAlertDockWidget(QDockWidget):
         self,
         event,
     ):
+        if (
+            not self._shutdown_complete
+            and getattr(self.api_client, "_download_running", False)
+        ):
+            answer = QMessageBox.question(
+                self,
+                "MapBiomas Alerta Oficial",
+                self.tr(
+                    "Uma busca ainda está em andamento. Fechar o painel "
+                    "cancela a busca e encerra a conexão com a API. "
+                    "Deseja fechar mesmo assim?"
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         self.shutdown()
         self.closing_plugin.emit()
         event.accept()
 
 
-# Compatibility with the existing plugin.py.
+# Name imported by plugin.py.
 MapBiomasAlertDock = MapBiomasAlertDockWidget
-MainDialog = MapBiomasAlertDockWidget
-MainDockWidget = MapBiomasAlertDockWidget
-MapBiomasAlertaOficialDockWidget = (
-    MapBiomasAlertDockWidget
-)

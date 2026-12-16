@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12
+
+### Changed
+- Requests follow the [API usage policy](https://docs.api.alerta.mapbiomas.org/pt-BR/politica-de-uso-da-api): pages of 100 alerts, one at a time, with a 1 s pause between pages.
+- Temporary failures (network, timeout, HTTP 429/5xx) are retried with exponential backoff and jitter (up to 4 attempts, honoring `Retry-After`), continuing from the same page.
+- The login lasts while the panel is open: `signOut` on "Log out", after a failed login and when the panel or QGIS closes. Switching back to a country while the panel is open reuses its login.
+- Searches estimated above 50,000 alerts ask for confirmation and offer the platform's download page.
+- The User-Agent carries the plugin version.
+
+### Added
+- Two-layer comparison in charts ("Compare with"): side-by-side bars or two lines, absolute values or % of each layer's total, years and months in time order.
+- Notice in the Charts tab about partial current-year data, with a link to the platform's alerts-by-status page (and the annual report, RAD, in Brazil).
+- Always-visible "Log out" button and a notice that closing the panel signs out.
+- Disk cache (7 days) for schema catalogs and login-time checks; in-memory cache for alert details and published images.
+- "Other alerts on the same property" loads 10 alerts at a time, with a "Load more" button.
+
 ## [1.0.1] - 2026-11
 
 - Fix the Qt6 compatibility check in `compat.py` (polygon geometry type).

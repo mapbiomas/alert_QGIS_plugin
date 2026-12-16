@@ -10,12 +10,7 @@ All UI text is written in Portuguese in the code — it's both the
 default language and the lookup key. TRANSLATIONS holds, per
 language, a {portuguese text: translated text} dict. Translator.tr()
 returns the translation if one exists, otherwise the original
-Portuguese text — so a missing translation never breaks anything,
-and strings can be migrated one at a time.
-
-Current coverage: the most visible UI elements (header, tabs, the
-full Filters tab, main buttons, login messages). The rest of the
-plugin still falls back to Portuguese until added to the dict.
+Portuguese text — so a missing translation never breaks anything.
 """
 
 LANGUAGES = (
@@ -443,6 +438,30 @@ TRANSLATIONS = {
         "Camada 1": "Capa 1",
         "Camada 2 (opcional)": "Capa 2 (opcional)",
         "Não comparar": "No comparar",
+        "Comparar com": "Comparar con",
+        "Sair": "Salir",
+        "Encerra a sessão da API (as credenciais salvas continuam).": "Cierra la sesión de la API (las credenciales guardadas se mantienen).",
+        "A plataforma é atualizada semanalmente com o conjunto de alertas processados na semana anterior. Portanto, os dados do ano corrente são sempre parciais e sujeitos a alterações devido ao tempo necessário para processar e publicar os alertas.": "La plataforma se actualiza semanalmente con el conjunto de alertas procesadas la semana anterior. Por lo tanto, los datos del año en curso son siempre parciales y están sujetos a cambios debido al tiempo necesario para procesar y publicar las alertas.",
+        "Quando os dados de um ano são consolidados e sistematizados, publicamos o Relatório Anual de Desmatamento (RAD), disponível no site do MapBiomas Alerta.": "Cuando los datos de un año se consolidan y sistematizan, publicamos el Informe Anual de Deforestación (RAD), disponible en el sitio de MapBiomas Alerta.",
+        "Ver alertas por status na plataforma": "Ver alertas por estado en la plataforma",
+        "Ao fechar o painel, você sai da conta da API.": "Al cerrar el panel, cierra la sesión de la API.",
+        "Uma busca ainda está em andamento. Fechar o painel cancela a busca e encerra a conexão com a API. Deseja fechar mesmo assim?": "Todavía hay una búsqueda en curso. Cerrar el panel cancela la búsqueda y cierra la conexión con la API. ¿Desea cerrarlo de todos modos?",
+        "Cancelar": "Cancelar",
+        "Retomando a sessão da API...": "Retomando la sesión de la API...",
+        "Busca muito grande": "Búsqueda muy grande",
+        "Esta busca deve retornar aproximadamente {} alertas. Baixar tudo pela API leva bastante tempo e pesa no serviço, que é compartilhado por todos os usuários.\n\nPara recortes grandes, prefira a página de downloads da plataforma (CSV ou Shapefile de todos os alertas publicados), ou reduza o período ou a área da busca.": "Esta búsqueda debería devolver aproximadamente {} alertas. Descargar todo por la API toma bastante tiempo y sobrecarga el servicio, que es compartido por todos los usuarios.\n\nPara recortes grandes, prefiera la página de descargas de la plataforma (CSV o Shapefile de todas las alertas publicadas), o reduzca el período o el área de la búsqueda.",
+        "Continuar mesmo assim": "Continuar de todos modos",
+        "Abrir downloads da plataforma": "Abrir descargas de la plataforma",
+        "Busca cancelada antes do download.": "Búsqueda cancelada antes de la descarga.",
+        "CARREGAR MAIS": "CARGAR MÁS",
+        "CARREGAR MAIS {} (FALTAM {})": "CARGAR {} MÁS (FALTAN {})",
+        "{} de {} outro(s) alerta(s) carregados. Use o botão abaixo para carregar mais.": "{} de {} otra(s) alerta(s) cargadas. Use el botón de abajo para cargar más.",
+        "Valores": "Valores",
+        "Valores absolutos": "Valores absolutos",
+        "% do total de cada camada": "% del total de cada capa",
+        "{} (% do total de cada camada)": "{} (% del total de cada capa)",
+        "Outra camada de busca do mesmo país, desenhada lado a lado (barras) ou como uma segunda linha. Só entram os campos que as duas camadas têm em comum.": "Otra capa de búsqueda del mismo país, dibujada lado a lado (barras) o como una segunda línea. Solo se usan los campos que ambas capas tienen en común.",
+        "Na comparação, mostra cada categoria como % do total da própria camada, para comparar camadas de tamanhos diferentes.": "En la comparación, muestra cada categoría como % del total de su propia capa, para comparar capas de tamaños diferentes.",
         "Barras": "Barras",
         "Pizza": "Circular",
         "Linha": "Línea",
@@ -1794,6 +1813,30 @@ TRANSLATIONS = {
         "Camada 1": "Layer 1",
         "Camada 2 (opcional)": "Layer 2 (optional)",
         "Não comparar": "Don't compare",
+        "Comparar com": "Compare with",
+        "Sair": "Log out",
+        "Encerra a sessão da API (as credenciais salvas continuam).": "Ends the API session (saved credentials are kept).",
+        "A plataforma é atualizada semanalmente com o conjunto de alertas processados na semana anterior. Portanto, os dados do ano corrente são sempre parciais e sujeitos a alterações devido ao tempo necessário para processar e publicar os alertas.": "The platform is updated weekly with the alerts processed in the previous week. Therefore, current-year data are always partial and subject to change, due to the time needed to process and publish the alerts.",
+        "Quando os dados de um ano são consolidados e sistematizados, publicamos o Relatório Anual de Desmatamento (RAD), disponível no site do MapBiomas Alerta.": "When a year's data are consolidated and systematized, we publish the Annual Deforestation Report (RAD), available on the MapBiomas Alerta website.",
+        "Ver alertas por status na plataforma": "See alerts by status on the platform",
+        "Ao fechar o painel, você sai da conta da API.": "Closing the panel signs you out of the API.",
+        "Uma busca ainda está em andamento. Fechar o painel cancela a busca e encerra a conexão com a API. Deseja fechar mesmo assim?": "A search is still running. Closing the panel cancels it and ends the API connection. Close anyway?",
+        "Cancelar": "Cancel",
+        "Retomando a sessão da API...": "Resuming the API session...",
+        "Busca muito grande": "Very large search",
+        "Esta busca deve retornar aproximadamente {} alertas. Baixar tudo pela API leva bastante tempo e pesa no serviço, que é compartilhado por todos os usuários.\n\nPara recortes grandes, prefira a página de downloads da plataforma (CSV ou Shapefile de todos os alertas publicados), ou reduza o período ou a área da busca.": "This search should return about {} alerts. Downloading everything through the API takes a long time and loads the service, which is shared by all users.\n\nFor large extracts, use the platform's download page (CSV or Shapefile of all published alerts), or reduce the period or the area of the search.",
+        "Continuar mesmo assim": "Continue anyway",
+        "Abrir downloads da plataforma": "Open platform downloads",
+        "Busca cancelada antes do download.": "Search cancelled before the download.",
+        "CARREGAR MAIS": "LOAD MORE",
+        "CARREGAR MAIS {} (FALTAM {})": "LOAD {} MORE ({} LEFT)",
+        "{} de {} outro(s) alerta(s) carregados. Use o botão abaixo para carregar mais.": "{} of {} other alert(s) loaded. Use the button below to load more.",
+        "Valores": "Values",
+        "Valores absolutos": "Absolute values",
+        "% do total de cada camada": "% of each layer's total",
+        "{} (% do total de cada camada)": "{} (% of each layer's total)",
+        "Outra camada de busca do mesmo país, desenhada lado a lado (barras) ou como uma segunda linha. Só entram os campos que as duas camadas têm em comum.": "Another search layer from the same country, drawn side by side (bars) or as a second line. Only fields shared by both layers are offered.",
+        "Na comparação, mostra cada categoria como % do total da própria camada, para comparar camadas de tamanhos diferentes.": "When comparing, shows each category as % of its own layer's total, to compare layers of different sizes.",
         "Barras": "Bar",
         "Pizza": "Pie",
         "Linha": "Line",

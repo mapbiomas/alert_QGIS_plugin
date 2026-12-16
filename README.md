@@ -12,7 +12,7 @@ Supported countries: **Brazil, Bolivia, Colombia, Peru and Indonesia**. Interfac
 - **Period:** detection date or publication date, up to one year per search, with quick ranges (last 30 days, 90 days, this year).
 - **Filters:** minimum area, detection sources (any / all together / exact combination) and territorial or environmental crossings (with or without a crossing).
 - **Search summary:** total alerts, deforested area, daily average, largest and smallest alerts, highest speed, municipality with the largest area, overlaps and analyzed period.
-- **Statistical analysis and charts:** bar, pie and line charts by source, biome, region, municipality, date or crossing type, using count, sum or average; enlarged chart window.
+- **Statistical analysis and charts:** bar, pie and line charts by source, biome, region, municipality, date or crossing type, using count, sum or average; comparison of two searches of the same country (bars or lines, absolute values or % of each layer's total); enlarged chart window.
 - **Alert details:** metadata, crossings, crossed rural properties (Brazil and Colombia), before/after satellite images and a link to the full report on the platform.
 - **Exports:** attribute table (CSV, XLSX), whole layer (GeoPackage, Shapefile), chart (PNG), chart alerts (CSV, GeoPackage, Shapefile) and summary (XLSX). Every data export comes with a **data dictionary** (a sheet in XLSX, a `_dicionario_dados.csv` file for CSV, GeoPackage and Shapefile) that explains each column for the selected country.
 
@@ -33,6 +33,10 @@ Supported countries: **Brazil, Bolivia, Colombia, Peru and Indonesia**. Interfac
 | Colombia | https://plataforma.colombia.alerta.mapbiomas.org |
 | Peru | https://plataforma.peru.alerta.mapbiomas.org |
 | Indonesia | https://platform.idn.alerta.mapbiomas.org |
+
+## API usage
+
+The plugin follows the [MapBiomas Alerta API usage policy](https://docs.api.alerta.mapbiomas.org/pt-BR/politica-de-uso-da-api): pages of 100 alerts requested one at a time with a pause, retries with exponential backoff only for temporary failures, one login reused while the panel is open and `signOut` when it closes, catalogs cached on disk for 7 days, and a confirmation before very large searches. For complete extracts, use the download page of each platform (for example https://plataforma.alerta.mapbiomas.org/downloads).
 
 ## Installation
 
