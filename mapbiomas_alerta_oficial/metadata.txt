@@ -17,7 +17,7 @@ changelog=1.0.2 (2026-12)
     - Alert details (12 h) and published images cached in memory: reopening an alert does not query the API again.
     - "Other alerts on the same property" loads 10 alerts at a time, with a "Load more" button.
     - Searches estimated above 50,000 alerts ask for confirmation and offer the platform's download page.
-    - Charts: compare two search layers of the same country ("Compare with"), as side-by-side bars or two lines, in absolute values or as % of each layer's total; years and months in time order; legend uses each layer's name.
+    - Charts: compare two search layers of the same country ("Compare with"), as side-by-side bars or two lines, in absolute values or as a percentage of each layer's total; years and months in time order; legend uses each layer's name.
     - Charts tab notice: current-year data are partial; link to the platform's alerts-by-status page (and the annual report, RAD, in Brazil).
     - User-Agent with the plugin version (MapBiomas-Alerta-QGIS/1.0.2).
     1.0.1 (2026-11)
