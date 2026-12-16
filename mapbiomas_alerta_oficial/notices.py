@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Notas informativas exibidas dentro do plugin."""
+"""Information notices shown inside the plugin, per country."""
 
 NOTICE_BY_COUNTRY = {
     "BR": {

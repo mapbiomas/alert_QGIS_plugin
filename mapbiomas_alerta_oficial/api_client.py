@@ -4,9 +4,11 @@
 import json
 import re
 import os
+import secrets
 import tempfile
 import atexit
 import time
+from collections import OrderedDict
 from datetime import datetime
 
 from qgis.PyQt.QtCore import QEventLoop, QTimer, QUrl
@@ -20,8 +22,49 @@ from .country_config import (
 )
 
 
+def _plugin_version():
+    """Version from metadata.txt, sent in the User-Agent so the API team
+    can identify the plugin (and its version) in their logs."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata.txt")
+    try:
+        with open(path, encoding="utf-8") as metadata:
+            for line in metadata:
+                if line.startswith("version="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return "dev"
+
+
+PLUGIN_VERSION = _plugin_version()
+USER_AGENT = (
+    "MapBiomas-Alerta-QGIS/{} "
+    "(+https://github.com/mapbiomas/alert_QGIS_plugin)".format(PLUGIN_VERSION)
+).encode("utf-8")
+
+# Shared by every client while QGIS is open (the panel and its client are
+# recreated each time the panel opens or the country changes):
+# - _SESSIONS: API token per endpoint, reused for up to TOKEN_REUSE_SECONDS
+#   instead of a new signIn each time (API usage policy, token valid 5 h).
+#   Kept only in memory, never written to disk.
+# - _ALERT_DETAILS / _IMAGES: alert details by alertCode and published
+#   images by URL, so opening the same alert again doesn't hit the API.
+_SESSIONS = {}
+_ALERT_DETAILS = {}
+_IMAGES = OrderedDict()
+
+
 class ApiAuthenticationError(RuntimeError):
     pass
+
+
+class TransientApiError(RuntimeError):
+    """Temporary failure (network, timeout, HTTP 429 or 5xx): worth
+    retrying with backoff. Validation errors never use this class."""
+
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class QueryCancelledError(RuntimeError):
@@ -33,13 +76,47 @@ class MapBiomasApiClient:
     PERIOD_PUBLICATION = "publication"
     TIMEOUT_MILLISECONDS = 120000
     IMAGE_TIMEOUT_MILLISECONDS = 30000
-    # Initial page size. This does not cap the total amount: ``download_alerts``
+    # Page size. This does not cap the total amount: ``download_alerts``
     # keeps paginating until it receives exactly the ``metadata.totalCount``
-    # reported by the API.
-    PAGE_SIZE = 1000
-    # Pages requested at the same time once the first page has told us the
-    # total. Kept low on purpose so the API isn't flooded (HTTP 429).
-    PARALLEL_PAGES = 3
+    # reported by the API. 100 is the value recommended by the API usage
+    # policy (docs.api.alerta.mapbiomas.org/pt-BR/politica-de-uso-da-api).
+    PAGE_SIZE = 100
+    # Pages are requested one at a time (never in parallel), with this
+    # pause between two requests of the same download, as the policy asks.
+    PAGE_PAUSE_SECONDS = 1.0
+    # Temporary failures (network, timeout, HTTP 429/5xx) are retried with
+    # exponential backoff plus jitter: 1 s, 2 s, 4 s (+ random), at most
+    # MAX_ATTEMPTS requests in total. Retry-After from the server wins.
+    MAX_ATTEMPTS = 4
+    BACKOFF_BASE_SECONDS = 1.0
+    BACKOFF_MAX_SECONDS = 60.0
+    SIGN_OUT_TIMEOUT_MILLISECONDS = 5000
+    # The token lasts 5 h; reuse it for 4 h 30 min (safety margin).
+    TOKEN_REUSE_SECONDS = 4.5 * 3600
+    # Schema catalogs and the login-time samplings change little: kept on
+    # disk for up to 7 days (API usage policy, section 5).
+    CATALOG_CACHE_SECONDS = 7 * 24 * 3600
+    CATALOG_CACHE_FORMAT = 1
+    # Alert details (query alert) reused for 12 h within a QGIS session.
+    ALERT_DETAILS_SECONDS = 12 * 3600
+    # Published images kept in memory (most recent first).
+    IMAGE_CACHE_MAX_ITEMS = 80
+    IMAGE_CACHE_MAX_BYTES = 80 * 1024 * 1024
+    # Attributes filled by schema introspection / login samplings that
+    # are saved in the disk cache, with their JSON conversion back.
+    CATALOG_ATTRIBUTES = {
+        "_supported_analytic_fields": list,
+        "_supports_alert_intersections": bool,
+        "_alert_data_fields": set,
+        "_crossing_availability": dict,
+        "_discovered_intersection_types": (
+            lambda value: [tuple(item) for item in value]
+        ),
+        "_supported_summary_fields": list,
+        "_rural_property_schema": tuple,
+        "_source_types": lambda value: [tuple(item) for item in value],
+        "_territory_options": list,
+    }
     # Raw values of deforestationClasses (lowercase, e.g. "agriculture")
     # normalized to the enum's own casing (confirmed against the
     # DeforestationTypes enum: All, Agriculture, Mining, NaturalCause,
@@ -368,7 +445,7 @@ class MapBiomasApiClient:
             return type_key
         return str(entry.get("name") or type_key).strip()
 
-    def discover_intersection_types(self, sample_size=300):
+    def discover_intersection_types(self, sample_size=100):
         """Samples a real set of alerts (wide date range, no crossing
         filter) and collects which crossing types (alertIntersections)
         actually appear for the connected country.
@@ -830,6 +907,146 @@ class MapBiomasApiClient:
         self._active_replies = []
         self._cancel_requested = False
         self._download_running = False
+        self.session_email = None
+        self._catalog_cache_loaded = {}
+        self.load_catalog_cache()
+        session = _SESSIONS.get(self.endpoint)
+        if session and (
+            time.monotonic() - session["created"] < self.TOKEN_REUSE_SECONDS
+        ):
+            # Session opened earlier while the panel is open (country
+            # switched back): reuse it instead of a new signIn.
+            self.token = session["token"]
+            self.session_email = session.get("email")
+        elif session:
+            _SESSIONS.pop(self.endpoint, None)
+
+    # ------------------------------------------------------------------
+    # Disk cache of catalogs (7 days)
+    # ------------------------------------------------------------------
+    def _catalog_cache_path(self):
+        try:
+            from qgis.core import QgsApplication
+            base = QgsApplication.qgisSettingsDirPath()
+        except Exception:
+            base = ""
+        if not base or not isinstance(base, str):
+            base = tempfile.gettempdir()
+        code = re.sub(
+            r"[^A-Za-z0-9_-]", "", str(self.country.get("code") or "api")
+        ) or "api"
+        return os.path.join(
+            base, "cache", "mapbiomas_alerta_oficial",
+            "catalogos_{}.json".format(code),
+        )
+
+    def load_catalog_cache(self):
+        """Fills the catalog attributes from the disk cache, entry by
+        entry, when the entry is less than CATALOG_CACHE_SECONDS old and
+        was saved for the same endpoint. Any problem just means no cache."""
+        path = self._catalog_cache_path()
+        try:
+            with open(path, encoding="utf-8") as cache_file:
+                document = json.load(cache_file)
+        except (OSError, ValueError):
+            return
+        if (
+            not isinstance(document, dict)
+            or document.get("format") != self.CATALOG_CACHE_FORMAT
+            or document.get("endpoint") != self.endpoint
+        ):
+            return
+        now = time.time()
+        for key, entry in (document.get("entries") or {}).items():
+            try:
+                saved_at = float(entry.get("saved_at") or 0)
+                value = entry.get("value")
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if not 0 <= now - saved_at < self.CATALOG_CACHE_SECONDS:
+                continue
+            try:
+                if key.startswith("type:"):
+                    self._type_fields_cache[key[5:]] = list(value)
+                elif key in self.CATALOG_ATTRIBUTES:
+                    setattr(self, key, self.CATALOG_ATTRIBUTES[key](value))
+                else:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            self._catalog_cache_loaded[key] = (saved_at, value)
+
+    def _catalog_entries(self):
+        entries = {}
+        for key in self.CATALOG_ATTRIBUTES:
+            value = getattr(self, key, None)
+            if value is None:
+                continue
+            if isinstance(value, set):
+                value = sorted(value)
+            elif isinstance(value, tuple):
+                value = list(value)
+            entries[key] = value
+        for type_name, fields in self._type_fields_cache.items():
+            entries["type:" + type_name] = fields
+        # Round-trip through JSON so the comparison with what was loaded
+        # (lists vs tuples) is exact.
+        return json.loads(json.dumps(entries, ensure_ascii=False))
+
+    def save_catalog_cache(self):
+        """Writes the catalogs to disk. An entry keeps its original date
+        while unchanged, so it really expires after 7 days."""
+        try:
+            entries = self._catalog_entries()
+        except (TypeError, ValueError):
+            return
+        if not entries:
+            return
+        now = time.time()
+        stored = {}
+        changed = False
+        for key, value in entries.items():
+            loaded = self._catalog_cache_loaded.get(key)
+            if loaded is not None and loaded[1] == value:
+                stored[key] = {"saved_at": loaded[0], "value": value}
+            else:
+                stored[key] = {"saved_at": now, "value": value}
+                changed = True
+        if not changed:
+            return
+        path = self._catalog_cache_path()
+        temporary_path = path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(temporary_path, "w", encoding="utf-8") as cache_file:
+                json.dump(
+                    {
+                        "format": self.CATALOG_CACHE_FORMAT,
+                        "endpoint": self.endpoint,
+                        "plugin_version": PLUGIN_VERSION,
+                        "entries": stored,
+                    },
+                    cache_file,
+                    ensure_ascii=False,
+                )
+            os.replace(temporary_path, path)
+        except OSError as error:
+            QgsMessageLog.logMessage(
+                "Could not save the catalog cache: {}".format(error),
+                "MapBiomas Alerta Oficial",
+                MSG_INFO,
+            )
+            return
+        self._catalog_cache_loaded = {
+            key: (entry["saved_at"], entry["value"])
+            for key, entry in stored.items()
+        }
+
+    def clear_catalog_cache(self):
+        try:
+            os.remove(self._catalog_cache_path())
+        except OSError:
+            pass
 
     @property
     def authenticated(self):
@@ -850,10 +1067,71 @@ class MapBiomasApiClient:
         if not token:
             raise RuntimeError("A API não retornou um token de acesso.")
         self.token = token
+        self.session_email = email
+        _SESSIONS[self.endpoint] = {
+            "token": token,
+            "email": email,
+            "created": time.monotonic(),
+        }
         return True
 
     def logout(self):
+        """Forgets the token locally (used when the server already
+        rejected it). To also end the session on the server, use
+        sign_out()."""
+        if self.token and (
+            (_SESSIONS.get(self.endpoint) or {}).get("token") == self.token
+        ):
+            _SESSIONS.pop(self.endpoint, None)
         self.token = None
+        self.session_email = None
+
+    SIGN_OUT_MUTATION = """
+        mutation SignOut($sessionToken: String!) {
+          signOut(sessionToken: $sessionToken) { status message }
+        }
+    """
+
+    def sign_out(self):
+        """Ends the session on the server (mutation signOut, as the API
+        usage policy asks) and forgets the token. Best effort: a single
+        short attempt, never retried; failures are only logged."""
+        token = self.token
+        if not token:
+            return
+        if (_SESSIONS.get(self.endpoint) or {}).get("token") == token:
+            _SESSIONS.pop(self.endpoint, None)
+        try:
+            self.graphql_many(
+                self.SIGN_OUT_MUTATION,
+                [{"sessionToken": token}],
+                timeout_milliseconds=self.SIGN_OUT_TIMEOUT_MILLISECONDS,
+            )
+        except Exception as error:
+            QgsMessageLog.logMessage(
+                "signOut failed (session ends on its own when the token "
+                "expires): {}".format(error),
+                "MapBiomas Alerta Oficial",
+                MSG_INFO,
+            )
+        finally:
+            self.token = None
+            self.session_email = None
+
+    @classmethod
+    def sign_out_all(cls):
+        """Ends every kept session (panel closed, plugin unloaded or QGIS
+        closing)."""
+        for endpoint, session in list(_SESSIONS.items()):
+            client = cls.__new__(cls)
+            client.endpoint = endpoint
+            client.country = {"api_url": endpoint}
+            client.token = session.get("token")
+            client.session_email = None
+            client._active_replies = []
+            client._cancel_requested = False
+            client.sign_out()
+        _SESSIONS.clear()
 
     def download_alerts(self, *args, **kwargs):
         """See _download_alerts. Marks the download as running so a cancel
@@ -1003,17 +1281,17 @@ class MapBiomasApiClient:
         ):
             # If the API already supports alertIntersections, "any
             # crossing" is resolved entirely by has_any_intersection() on
-            # that field — no need (or sense) to request the old crossed*
+            # that field — no need (or sense) to request the crossed*
             # fields here.
             analytic_fields.extend(
                 field for field, _label in self.CROSSING_OPTIONS
                 if field in supported_fields
             )
         analytic_fields = list(dict.fromkeys(analytic_fields))
-        # Pages already downloaded ahead of time (page number -> data).
-        # Page 1 provides totalCount and may renegotiate the page size.
-        # Later pages are fetched concurrently and processed in order.
-        prefetched_pages = {}
+        # Pages are fetched one at a time, with PAGE_PAUSE_SECONDS between
+        # two requests (API usage policy). Page 1 provides totalCount and
+        # may renegotiate the page size.
+        first_request = True
         while True:
             if self._cancel_requested:
                 self._cancel_requested = False
@@ -1028,21 +1306,10 @@ class MapBiomasApiClient:
                     include_analytics or needs_crossing_fields
                 ),
             )
-            if page in prefetched_pages:
-                data = prefetched_pages.pop(page)
-            elif page > 1 and total_pages > page:
-                last_page = min(total_pages, page + self.PARALLEL_PAGES - 1)
-                page_numbers = list(range(page, last_page + 1))
-                batch_variables = [
-                    dict(variables, page=number) for number in page_numbers
-                ]
-                for number, page_data in zip(
-                    page_numbers, self.graphql_many(query, batch_variables)
-                ):
-                    prefetched_pages[number] = page_data
-                data = prefetched_pages.pop(page)
-            else:
-                data = self.graphql(query, variables)
+            if not first_request:
+                self._wait(self.PAGE_PAUSE_SECONDS)
+            first_request = False
+            data = self.graphql(query, variables)
             result = data.get("alerts") or {}
             batch = result.get("collection") or []
             metadata = result.get("metadata") or {}
@@ -1381,6 +1648,12 @@ class MapBiomasApiClient:
                 )
 
     def alert_details(self, alert_code):
+        """Alert details (query alert), kept for ALERT_DETAILS_SECONDS by
+        alertCode: opening the same alert again doesn't query the API."""
+        key = (self.endpoint, str(alert_code))
+        cached = _ALERT_DETAILS.get(key)
+        if cached and time.monotonic() - cached[0] < self.ALERT_DETAILS_SECONDS:
+            return json.loads(cached[1])
         data = self.graphql(
             self.query_with_analytic_fields(self.ALERT_DETAIL_QUERY),
             {"alertCode": int(alert_code)},
@@ -1388,7 +1661,14 @@ class MapBiomasApiClient:
         alert = data.get("alert")
         if not alert:
             raise RuntimeError("A API não encontrou o alerta informado.")
-        return self.fill_legacy_territory_fields(alert)
+        alert = self.fill_legacy_territory_fields(alert)
+        try:
+            _ALERT_DETAILS[key] = (
+                time.monotonic(), json.dumps(alert, ensure_ascii=False)
+            )
+        except (TypeError, ValueError):
+            pass
+        return alert
 
     def wms_layer_names(self, wms_url):
         """Names published by the map server (GetCapabilities), cached."""
@@ -1643,11 +1923,11 @@ class MapBiomasApiClient:
 
     @staticmethod
     def has_intersection_type(alert, type_key):
-        """Checks, within the new alertIntersections field, whether an
-        entry of the requested type (type_key) with a real crossing exists
+        """Checks, within the alertIntersections field, whether an entry
+        of the requested type (type_key) with a real crossing exists
         (totalAreaHa > 0 or at least one territory in names) — used by the
-        "Crossing type" filter when the API already supports the new
-        mechanism (see ALERT_INTERSECTIONS_FIELDS)."""
+        "Crossing type" filter when the API supports alertIntersections
+        (see ALERT_INTERSECTIONS_FIELDS)."""
         for entry in alert.get("alertIntersections") or []:
             if entry.get("type") != type_key:
                 continue
@@ -1727,7 +2007,7 @@ class MapBiomasApiClient:
 
     def supported_legacy_territory_fields(self):
         """The LEGACY_TERRITORY_* fields AlertData still has. If the
-        introspection failed, assumes all of them (previous behavior)."""
+        introspection failed, assumes all of them."""
         self.supported_analytic_fields()
         available = self._alert_data_fields
         fields = self.LEGACY_TERRITORY_NAMES + self.LEGACY_TERRITORY_LISTS
@@ -1939,6 +2219,11 @@ class MapBiomasApiClient:
                 self.country.get("platform_url", self.endpoint)
             ).resolved(image_url)
         image_host = image_url.host()
+        cache_key = image_url.toString()
+        cached_image = _IMAGES.get(cache_key)
+        if cached_image is not None:
+            _IMAGES.move_to_end(cache_key)
+            return cached_image
         failed_at = self._image_host_failures.get(image_host)
         if failed_at is not None and time.monotonic() - failed_at < 60:
             raise RuntimeError(
@@ -1946,10 +2231,7 @@ class MapBiomasApiClient:
             )
         request = QNetworkRequest(image_url)
         request.setRawHeader(b"Accept", b"image/*")
-        request.setRawHeader(
-            b"User-Agent",
-            b"MapBiomas-Alert-Analytics-QGIS",
-        )
+        request.setRawHeader(b"User-Agent", USER_AGENT)
         platform_url = str(self.country.get("platform_url") or "").rstrip("/")
         if platform_url:
             request.setRawHeader(b"Origin", platform_url.encode("utf-8"))
@@ -2016,14 +2298,92 @@ class MapBiomasApiClient:
                 )
             )
         self._image_host_failures.pop(image_host, None)
+        _IMAGES[cache_key] = data
+        while _IMAGES and (
+            len(_IMAGES) > self.IMAGE_CACHE_MAX_ITEMS
+            or sum(len(value) for value in _IMAGES.values())
+            > self.IMAGE_CACHE_MAX_BYTES
+        ):
+            _IMAGES.popitem(last=False)
         return data
 
     def graphql(self, query, variables=None, authenticated=True):
-        return self.graphql_many(query, [variables], authenticated)[0]
+        """One request, retried on temporary failures (network, timeout,
+        HTTP 429/5xx) with exponential backoff plus jitter, at most
+        MAX_ATTEMPTS times. Validation/authentication errors are raised at
+        once: repeating the same request would not fix them."""
+        attempt = 1
+        while True:
+            try:
+                return self.graphql_many(
+                    query, [variables], authenticated
+                )[0]
+            except TransientApiError as error:
+                if attempt >= self.MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        "{} (sem sucesso após {} tentativas)".format(
+                            error, attempt
+                        )
+                    ) from error
+                delay = self._backoff_delay(attempt, error.retry_after)
+                QgsMessageLog.logMessage(
+                    "Temporary API failure ({}); attempt {} of {}, "
+                    "retrying in {:.1f} s.".format(
+                        error, attempt, self.MAX_ATTEMPTS, delay
+                    ),
+                    "MapBiomas Alerta Oficial",
+                    MSG_INFO,
+                )
+                self._wait(delay)
+                attempt += 1
 
-    def graphql_many(self, query, variables_list, authenticated=True):
+    def _backoff_delay(self, attempt, retry_after=None):
+        """1 s, 2 s, 4 s... plus a random jitter of up to 1 s; never less
+        than the server's Retry-After."""
+        delay = self.BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+        # Jitter only spreads retries in time; SystemRandom keeps security
+        # linters quiet about the standard pseudo-random generator.
+        delay += secrets.SystemRandom().uniform(0, self.BACKOFF_BASE_SECONDS)
+        if retry_after:
+            delay = max(delay, float(retry_after))
+        return min(delay, self.BACKOFF_MAX_SECONDS)
+
+    def _wait(self, seconds):
+        """Waits without freezing the panel (local event loop) and stops
+        early if the user cancels the current download."""
+        deadline = time.monotonic() + max(0.0, float(seconds))
+        event_loop = QEventLoop()
+        timer = QTimer()
+        timer.setInterval(100)
+        timer.timeout.connect(event_loop.quit)
+        timer.start()
+        try:
+            while time.monotonic() < deadline:
+                if self._cancel_requested:
+                    self._cancel_requested = False
+                    raise QueryCancelledError(
+                        "Consulta cancelada pelo usuário."
+                    )
+                event_loop.exec()
+        finally:
+            timer.stop()
+
+    @staticmethod
+    def _retry_after_seconds(reply):
+        try:
+            value = bytes(reply.rawHeader(b"Retry-After")).decode().strip()
+        except Exception:
+            return None
+        if value.isdigit():
+            return int(value)
+        return None
+
+    def graphql_many(
+        self, query, variables_list, authenticated=True,
+        timeout_milliseconds=None,
+    ):
         """Sends one POST per variables dict at the same time and waits for
-        all of them in a single event loop (on the UI thread, like before).
+        all of them in a single event loop (on the UI thread).
         Returns the data dicts in the same order; the first failing reply
         raises exactly as a single graphql() call would."""
         if authenticated and not self.token:
@@ -2059,7 +2419,7 @@ class MapBiomasApiClient:
         timer.timeout.connect(timeout)
         for reply in replies:
             reply.finished.connect(check_done)
-        timer.start(self.TIMEOUT_MILLISECONDS)
+        timer.start(timeout_milliseconds or self.TIMEOUT_MILLISECONDS)
         if not all(reply.isFinished() for reply in replies):
             event_loop.exec()
         self._active_replies = []
@@ -2083,10 +2443,7 @@ class MapBiomasApiClient:
             "application/json",
         )
         request.setRawHeader(b"Accept", b"application/json")
-        request.setRawHeader(
-            b"User-Agent",
-            b"MapBiomas-Alert-Analytics-QGIS",
-        )
+        request.setRawHeader(b"User-Agent", USER_AGENT)
         if authenticated:
             request.setRawHeader(
                 b"Authorization",
@@ -2104,7 +2461,7 @@ class MapBiomasApiClient:
             self._cancel_requested = False
             raise QueryCancelledError("Consulta cancelada pelo usuário.")
         if timed_out:
-            raise RuntimeError("A consulta à API excedeu 120 segundos.")
+            raise TransientApiError("A consulta à API excedeu o tempo limite.")
         if status == 401:
             self.logout()
             raise ApiAuthenticationError(
@@ -2114,15 +2471,17 @@ class MapBiomasApiClient:
         if status == 403:
             raise RuntimeError("A API recusou o acesso (HTTP 403).")
         if status == 429:
-            raise RuntimeError(
+            raise TransientApiError(
                 "O limite de requisições da API foi atingido (HTTP 429). "
-                "Aguarde e tente novamente."
+                "Aguarde e tente novamente.",
+                retry_after=self._retry_after_seconds(reply),
             )
         if status and int(status) >= 500:
-            raise RuntimeError(
+            raise TransientApiError(
                 "A API está temporariamente indisponível (HTTP {}).".format(
                     status
-                )
+                ),
+                retry_after=self._retry_after_seconds(reply),
             )
 
         # A 2xx status with a parseable JSON body means the request
@@ -2150,6 +2509,12 @@ class MapBiomasApiClient:
                 document = candidate
 
         if document is None:
+            if network_error and not status:
+                # No HTTP answer at all (connection refused/reset, DNS,
+                # TLS...): temporary, worth a retry with backoff.
+                raise TransientApiError(
+                    "Erro de rede: {}".format(error_message)
+                )
             if network_error:
                 raise RuntimeError(
                     "Erro de rede{}: {}".format(
@@ -2506,7 +2871,7 @@ class MapBiomasApiClient:
                     )
             alert_intersections = alert.get("alertIntersections")
             if alert_intersections:
-                # New, unified field (see ALERT_INTERSECTIONS_FIELDS) —
+                # Unified crossings field (see ALERT_INTERSECTIONS_FIELDS) —
                 # stored as raw JSON, one per alert, also covering the
                 # per-country configurable crossing types that the
                 # crossed*/AREA_MAP_FIELDS fields above never capture.

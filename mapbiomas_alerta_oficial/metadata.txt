@@ -6,10 +6,21 @@ description=Search, analyze and export MapBiomas Alerta deforestation alerts ins
 about=Official QGIS plugin of MapBiomas Alerta. It connects to the MapBiomas Alerta GraphQL API (v2) with the user's own platform account and brings validated deforestation alerts into QGIS for Brazil, Bolivia, Colombia, Peru and Indonesia.
     Features: search by whole country, biome, vector layer, point coordinate, alert code or (Brazil and Colombia) rural property code; filter by detection or publication period, minimum area, detection sources and territorial crossings; summary statistics; bar, pie and line charts; per-alert details with before/after satellite images and a link to the full report; export to CSV, XLSX, GeoPackage, Shapefile and PNG.
     Interface in Portuguese, Spanish and English. Requires internet access and a free account on the MapBiomas Alerta platform of the chosen country. Step-by-step user guides for each country are available in the repository (docs folder).
-version=1.0.1
+version=1.0.2
 author=Lana Teixeira, Glauco Munsberg (MapBiomas)
 email=suporte.alerta@mapbiomas.org
-changelog=1.0.1 (2026-11)
+changelog=1.0.2 (2026-12)
+    - API usage policy: pages of 100 alerts, requested one at a time with a 1 s pause.
+    - Temporary failures (network, timeout, HTTP 429/5xx) are retried with exponential backoff and jitter (up to 4 attempts, honoring Retry-After), continuing from the same page.
+    - Session: signOut on "Log out", after a failed login and when the panel or QGIS closes; while the panel is open, switching back to a country reuses its login. An always-visible "Log out" button and a notice that closing the panel signs out.
+    - Schema catalogs and login-time checks (sources, territory categories, crossing types) cached on disk for 7 days.
+    - Alert details (12 h) and published images cached in memory: reopening an alert does not query the API again.
+    - "Other alerts on the same property" loads 10 alerts at a time, with a "Load more" button.
+    - Searches estimated above 50,000 alerts ask for confirmation and offer the platform's download page.
+    - Charts: compare two search layers of the same country ("Compare with"), as side-by-side bars or two lines, in absolute values or as % of each layer's total; years and months in time order; legend uses each layer's name.
+    - Charts tab notice: current-year data are partial; link to the platform's alerts-by-status page (and the annual report, RAD, in Brazil).
+    - User-Agent with the plugin version (MapBiomas-Alerta-QGIS/1.0.2).
+    1.0.1 (2026-11)
     - Qt6 compatibility check fix for the polygon geometry type.
     1.0.0 (2026-11)
     - First public release in the QGIS Plugin Repository.
